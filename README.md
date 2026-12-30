@@ -47,6 +47,8 @@ HEADLESS=false npx tsx src/main.ts
 ```json
 {
   "subAccountUrl": "https://app.tjbdigitalservices.com/v2/location/LOCATION_ID/dashboard",
+  "contactId": "CONTACT_ID",
+  "phone": "(555) 010-1234",
   "leadName": "Lead Name",
   "storageState": { /* contents of storage-state.json */ }
 }
@@ -66,7 +68,9 @@ apify builds add-tag -b BUILD_ID -t latest
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | subAccountUrl | string | yes | GHL sub-account dashboard URL |
-| leadName | string | yes | Lead name to search |
+| contactId | string | one of these three | GHL contact ID (15-30 letters/digits). Tried first |
+| phone | string | one of these three | Phone number, any format. Tried second |
+| leadName | string | one of these three | Lead name. Tried last. Placeholders like "There", "Lead" or "Unknown" count as missing |
 | storageState | object | cloud only | Browser session JSON |
 | loginMode | boolean | no | Opens browser for manual login |
 
@@ -78,9 +82,24 @@ apify builds add-tag -b BUILD_ID -t latest
   "leadFound": true,
   "leadName": "Warren Vann",
   "screenshotUrl": "https://api.apify.com/v2/key-value-stores/STORE_ID/records/appointment-screenshot",
-  "error": null
+  "error": null,
+  "lookupMethod": "contactId",
+  "contactUrl": "https://app.tjbdigitalservices.com/v2/location/LOCATION_ID/contacts/detail/CONTACT_ID",
+  "contactId": "CONTACT_ID",
+  "phone": "(555) 010-1234",
+  "searchHint": "You can search for this lead in GHL with (555) 010-1234"
 }
 ```
+
+### How the lead is found
+
+The first lookup that opens a contact wins, and `lookupMethod` says which one it was (`null` if none did):
+
+1. **contactId**: opens `/v2/location/<locationId>/contacts/detail/<contactId>` directly. Falls back if GHL redirects away from that ID, says the contact was not found, or shows no conversation panel within 30s.
+2. **phone**: searches the digits (without a leading US "1") in global search, under Contacts. A single result is opened. With several, `leadName` picks one; without a usable name the actor does not guess.
+3. **leadName**: the name search. Sending only `subAccountUrl`, `leadName` and `storageState` still works as before.
+
+The last five output fields are on every result, including "not found", login errors and the fallback. `searchHint` uses the phone, or the name when there is no phone. `contactUrl` is the contact that was opened; on a login error or a page that would not load it is the link built from `contactId`, and it is `null` when that contact was not found.
 
 ### When GHL won't load (fallback)
 
@@ -96,12 +115,12 @@ The actor never crashes. Each run always pushes exactly one dataset item and exi
 ## How it works
 
 1. Navigates to sub-account dashboard
-2. Searches lead via global search: types the full name, selects the "Contacts" pill, waits for the results to settle, then opens the exact match (else the top-most row containing the name, skipping duplicates with a "(2)" suffix). GHL's "No results" state returns `leadFound: false`
+2. Opens the lead by contact ID, phone or name (see above). The name search types the full name, selects the "Contacts" pill, waits for the results to settle, then opens the exact match (else the top-most row containing the name, skipping duplicates with a "(2)" suffix). GHL's "No results" state returns `leadFound: false`
 3. Opens lead conversation
 4. Closes activity sidebar panel
 5. Detects the element that actually scrolls the conversation (see below)
 6. Scrolls to the very end of the chat and keeps re-asserting the bottom until the thread stops growing
-7. Looks for "Appointment [Lead Name] created" text (also tries first-name-only and generic "Appointment"); if it is not at the bottom, scans upwards to confirm it exists, then returns to the bottom
+7. Looks for "Appointment [Lead Name] created" text (also tries first-name-only and generic "Appointment"; with no usable name, any "Appointment" message counts); if it is not at the bottom, scans upwards to confirm it exists, then returns to the bottom
 8. Re-confirms the bottom immediately before each screenshot attempt, then captures and returns the public URL
 
 ### Scrolling to the end of the chat
